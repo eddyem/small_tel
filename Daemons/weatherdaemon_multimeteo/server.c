@@ -407,16 +407,17 @@ int start_servers(const char *netnode, const char *sockpath){
     while(1){
         for(int i = 0; i < Nplugins; ++i){
             sensordata_t *s = get_plugin(i);
-            if(!s) continue;
             if(sensor_alive(s)) continue;
             // sensor isn't inited - try to do it
-            LOGWARN("Sensor %s isn't alive, kill and try to reinit", s->path);
-            s->kill(s); // clear resources
-            if(s->init){
-                if(s->init(s)){
-                    if(s->path[0]) LOGMSG("Sensor %s reinited @ %s", s->name, s->path);
-                    else LOGMSG("Sensor %s reinited", s->name);
-                }else LOGWARN("Can't reinit");
+            if(s){
+                LOGWARN("Sensor %s isn't alive, kill and try to reinit", s->path);
+                s->kill(s); // clear resources
+                if(s->init){
+                    if(s->init(s)){
+                        if(s->path[0]) LOGMSG("Sensor %s reinited @ %s", s->name, s->path);
+                        else LOGMSG("Sensor %s reinited", s->name);
+                    }else LOGWARN("Can't reinit");
+                }
             }
         }
         while((tcur = time(NULL)) - tstart < WeatherConf.reinit_delay) sleep(1);

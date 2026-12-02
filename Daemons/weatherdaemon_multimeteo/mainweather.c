@@ -24,12 +24,15 @@
 #include "sensors.h"
 #include "weathlib.h"
 
-// wind speed history array size (not less than for one hour)
-#define MAX_HISTORY     3600
+// wind speed history array size
+//    not less than for one hour; 1200 elements is large enough
+#define MAX_HISTORY         1200
+// wind dir history for an hour at least
+#define WIND_DIR_HISTORY    8192
 // throw out data older than 24 hours
-#define TOO_OLD_DATA    86400
+#define TOO_OLD_DATA        86400
 // one hour
-#define T_ONE_HOUR      3600
+#define T_ONE_HOUR          3600
 
 static pthread_mutex_t datamutex = PTHREAD_MUTEX_INITIALIZER;
 static int Forbidden = 0;
@@ -144,8 +147,111 @@ int force_off(int flag){
     return flag;
 }
 
+typedef struct {
+    double vx;
+    double vy;
+    double vx2;
+    double vy2;
+    time_t timestamp;
+} wind_dir_point_t;
+
+typedef struct {
+    wind_dir_point_t buf[WIND_DIR_HISTORY];
+    int start;
+    int count;
+    double sum_vx;
+    double sum_vy;
+    double sum_vx2;
+    double sum_vy2;
+    unsigned int ops_since_recalc;
+} wind_dir_t;
+
+
+static wind_dir_t winddirs = {0};
+
+// Remove the oldest element from the head
+static inline void wind_dir_pop_oldest(wind_dir_t *wd){
+    if(wd->count <= 0) return;
+    const wind_dir_point_t *old = &wd->buf[wd->start];
+    wd->sum_vx  -= old->vx;
+    wd->sum_vy  -= old->vy;
+    wd->sum_vx2 -= old->vx2;
+    wd->sum_vy2 -= old->vy2;
+    wd->start = (wd->start + 1) % WIND_DIR_HISTORY;
+    if((--wd->count) == 0){
+        wd->sum_vx = wd->sum_vy = wd->sum_vx2 = wd->sum_vy2 = 0.0;
+    }
+}
+
+// recalculate sums to protect double point errors accumulation
+static void wind_dir_recalc(wind_dir_t *wd) {
+    double vx = 0.0, vy = 0.0, vx2 = 0.0, vy2 = 0.0;
+    for(int i = 0; i < wd->count; ++i){
+        int idx = (wd->start + i) % WIND_DIR_HISTORY;
+        vx  += wd->buf[idx].vx;
+        vy  += wd->buf[idx].vy;
+        vx2 += wd->buf[idx].vx2;
+        vy2 += wd->buf[idx].vy2;
+    }
+    wd->sum_vx  = vx;
+    wd->sum_vy  = vy;
+    wd->sum_vx2 = vx2;
+    wd->sum_vy2 = vy2;
+    wd->ops_since_recalc = 0;
+}
+
+static void wind_dir_add(wind_dir_t *wd, double curspeed, double curdir, time_t now, double *dir, double *dir2){
+    time_t cutoff = now - T_ONE_HOUR;
+    // Pop oldest values
+    while(wd->count > 0 && wd->buf[wd->start].timestamp < cutoff){
+        wind_dir_pop_oldest(wd);
+    }
+    // Don't allow head to meet tail
+    if(wd->count == WIND_DIR_HISTORY){
+        wind_dir_pop_oldest(wd);
+    }
+
+    // fill new values
+    double C, S;
+    sincos(curdir * M_PI / 180., &S, &C);
+    double vS = curspeed * S, vC = curspeed * C;
+    double v2S = curspeed * vS, v2C = curspeed * vC;
+
+    int pos = (wd->start + wd->count) % WIND_DIR_HISTORY;
+    wd->buf[pos].vx  = vS;
+    wd->buf[pos].vy  = vC;
+    wd->buf[pos].vx2 = v2S;
+    wd->buf[pos].vy2 = v2C;
+    wd->buf[pos].timestamp = now;
+
+    wd->sum_vx  += vS;
+    wd->sum_vy  += vC;
+    wd->sum_vx2 += v2S;
+    wd->sum_vy2 += v2C;
+    wd->count++;
+
+    // recalculate sums to prevent "double noice"
+    if(++wd->ops_since_recalc >= WIND_DIR_HISTORY){
+        wind_dir_recalc(wd);
+    }
+
+    // still - no wind, no direction (keep old)
+    if(wd->count == 0 || (fabs(wd->sum_vx) < 1e-9 && fabs(wd->sum_vy) < 1e-9)){
+        *dir = -1.0;
+        *dir2 = -1.0;
+        return;
+    }
+
+    *dir  = atan2(wd->sum_vx,  wd->sum_vy)  * 180. / M_PI;
+    *dir2 = atan2(wd->sum_vx2, wd->sum_vy2) * 180. / M_PI;
+    if(*dir  < 0.) *dir  += 360.;
+    if(*dir2 < 0.) *dir2 += 360.;
+}
+
+
+#if 0
 typedef struct{
-    double array[MAX_HISTORY];
+    double array[WIND_DIR_HISTORY];
     double sum;
 } sumval_t;
 
@@ -172,7 +278,7 @@ static void wind_dir_add(double curspeed, double curdir, double *dir, double *di
     sincos(curdir * M_PI / 180., &S, &C);
     double vS = curspeed * S, vC = curspeed * C, v2S = curspeed * vS, v2C = curspeed * vC;
     int idx = winddirs.write_idx;
-    winddirs.write_idx = (idx + 1) % MAX_HISTORY;
+    winddirs.write_idx = (idx + 1) % WIND_DIR_HISTORY;
     // calculate sums
     vS  = update_sum(&winddirs.S, vS, idx);
     vC  = update_sum(&winddirs.C, vC, idx);
@@ -182,9 +288,67 @@ static void wind_dir_add(double curspeed, double curdir, double *dir, double *di
     *dir2 = atan2(v2S, v2C) * 180. / M_PI;
     if(*dir < 0.) *dir += 360.;
     if(*dir2 < 0.) *dir2 += 360.;
+}
+#endif
 
+typedef struct{
+    double speed;
+    time_t timestamp;
+} wind_point_t;
+
+typedef struct{
+    wind_point_t deq[MAX_HISTORY];
+    int deq_head;
+    int deq_tail;
+} sliding_max_t;
+
+static sliding_max_t windspeeds = {0};
+
+static void add_windspeed(sliding_max_t *sm, double speed, time_t now){
+    // 1. Remove from head values older than `TOO_OLD_DATA` (24 hours)
+    while(sm->deq_head != sm->deq_tail &&
+            (now - sm->deq[sm->deq_head].timestamp) > TOO_OLD_DATA){
+        sm->deq_head = (sm->deq_head + 1) % MAX_HISTORY;
+    }
+
+    // 2. Remove from tail values less than current
+    while(sm->deq_head != sm->deq_tail){
+        int last = (sm->deq_tail - 1 + MAX_HISTORY) % MAX_HISTORY;
+        if(sm->deq[last].speed <= speed){
+            sm->deq_tail = last;
+        }else{
+            break;
+        }
+    }
+
+    // 3. Deq overfull protection (for monotonic decreased wind 1024 times together)
+    int next_tail = (sm->deq_tail + 1) % MAX_HISTORY;
+    if(next_tail == sm->deq_head){
+        // Throw out oldest head value
+        sm->deq_head = (sm->deq_head + 1) % MAX_HISTORY;
+    }
+
+    sm->deq[sm->deq_tail].speed = speed;
+    sm->deq[sm->deq_tail].timestamp = now;
+    sm->deq_tail = next_tail;
 }
 
+static double get_current_max(sliding_max_t *sm) {
+    if (sm->deq_head == sm->deq_tail) return 0.0;
+    return sm->deq[sm->deq_head].speed;
+}
+
+static double get_max_forT(sliding_max_t *sm, time_t tcutoff) {
+    if (sm->deq_head == sm->deq_tail) return 0.0;
+    int idx = sm->deq_head;
+    while (idx != sm->deq_tail && sm->deq[idx].timestamp < tcutoff) {
+        idx = (idx + 1) % MAX_HISTORY;
+    }
+    if (idx == sm->deq_tail) return 0.0;
+    return sm->deq[idx].speed;
+}
+
+#if 0
 typedef struct{
     double speeds[MAX_HISTORY];
     time_t timestamps[MAX_HISTORY];
@@ -227,12 +391,13 @@ static double get_current_max(sliding_max_t *sm){
 static double get_max_forT(sliding_max_t *sm, time_t tcutoff){
     if(sm->deq_head == sm->deq_tail) return 0.0; // No data
     int idx = sm->deq_head;
-    while(idx != sm->deq_tail && sm->timestamps[sm->deq[sm->deq_head]] < tcutoff){
+    while(idx != sm->deq_tail && sm->timestamps[sm->deq[idx]] < tcutoff){
         idx = (idx + 1) % MAX_HISTORY;
     }
     if(idx == sm->deq_tail) return 0.0; // No fresh data
     return sm->speeds[sm->deq[idx]];
 }
+#endif
 
 int collected_amount(){
     return NAMOUNT_OF_DATA + Nadditional;
@@ -264,23 +429,17 @@ int get_collected(val_t *val, int N){
  */
 static void fix_new_data(val_t *collected, const val_t *fresh, int force){
     if(!collected || !fresh) return;
-    //LOGDBG("fix_new_data(): collt: %zd, fresht: %zd", collected->time, fresh->time);
     if(collected->time >= fresh->time){
         if(!force) return;
-        //DBG("Forced, collected=%g, fresh=%g", val2d(collected), val2d(fresh));
         if(collected->time - fresh->time > 60) return;
-        //DBG("Not too old");
     }
     // lower `collected` level if data is too old
     if(fresh->time - collected->time > WeatherConf.ahtung_delay){
         LOGDBG("collected val is too old -> mark as unnecessary");
         collected->sense = VAL_UNNECESSARY;
     }
-    //LOGDBGADD("sense coll: %d, fresh: %d", collected->sense, fresh->sense);
     if(collected->sense < fresh->sense) return;
     if(collected->sense != fresh->sense) collected->sense = fresh->sense; // take new level
-    //DBG("Refresh collected value");
-    //LOGDBGADD("Refresh time");
     collected->time = fresh->time;
 
     // check windmax/winddir
@@ -299,16 +458,16 @@ static void fix_new_data(val_t *collected, const val_t *fresh, int force){
             collected_data[NWINDDIR].sense = fresh->sense;
             collected_data[NWINDDIR1].sense = fresh->sense;
             collected_data[NWINDDIR2].sense = fresh->sense;
-            wind_dir_add(collected_data[NWIND].value.f, fresh->value.f, &dir1, &dir2);
+            wind_dir_add(&winddirs, collected_data[NWIND].value.f, curvalue, fresh->time, &dir1, &dir2);
             // refresh max
-            if(dir1 >= 0.){
+            if(dir1 >= 0.){ // don't change last direction if current is uncertain
                 collected_data[NWINDDIR1].value.f = (float) dir1;
-                collected_data[NWINDDIR1].time = fresh->time;
             }
+            collected_data[NWINDDIR1].time = fresh->time;
             if(dir2 >= 0.){
                 collected_data[NWINDDIR2].value.f = (float) dir2;
-                collected_data[NWINDDIR2].time = fresh->time;
             }
+            collected_data[NWINDDIR2].time = fresh->time;
             break;
         default:
             break;
@@ -316,7 +475,6 @@ static void fix_new_data(val_t *collected, const val_t *fresh, int force){
 
     if(collected->type == fresh->type){ // good case
         memcpy(&collected->value, &fresh->value, sizeof(num_t));
-        //DBG("Types are the same");
         return;
     }
     // bad case: have different types
@@ -326,11 +484,10 @@ static void fix_new_data(val_t *collected, const val_t *fresh, int force){
         switch(fresh->type){
         case VALT_INT:
             collected->value.u = (uint32_t) fresh->value.i;
-            //DBG("i->u");
             break;
         case VALT_FLOAT:
             collected->value.u = (uint32_t) fresh->value.f;
-            //DBG("f->u");
+            break;
         default: break;
         }
         break;
@@ -338,11 +495,10 @@ static void fix_new_data(val_t *collected, const val_t *fresh, int force){
         switch(fresh->type){
         case VALT_UINT:
             collected->value.i = (int32_t) fresh->value.u;
-            //DBG("u->i");
             break;
         case VALT_FLOAT:
             collected->value.i = (int32_t) fresh->value.f;
-            //DBG("f->i");
+            break;
         default: break;
         }
         break;
@@ -350,11 +506,10 @@ static void fix_new_data(val_t *collected, const val_t *fresh, int force){
         switch(fresh->type){
         case VALT_UINT:
             collected->value.f = (float) fresh->value.u;
-            //DBG("u->f");
             break;
         case VALT_INT:
             collected->value.f = (float) fresh->value.i;
-            //DBG("i->f");
+            break;
         default: break;
         }
         break;
@@ -514,7 +669,9 @@ void refresh_sensval(sensordata_t *s){
             default : break;
         }
         if(value.meaning == IS_OTHER){ // check for new or existant field in `additional_data`
+            pthread_mutex_lock(&datamutex);
             update_additional(&value);
+            pthread_mutex_unlock(&datamutex);
             continue;
         }
         if(idx < 0 || idx >= NAMOUNT_OF_DATA) continue; // wrong index?
@@ -589,7 +746,7 @@ void refresh_sensval(sensordata_t *s){
 
 // set/clear `forbid` flag (by signals USR1 and USR2)
 void forbid_observations(int f){
-    pthread_mutex_lock(&datamutex);
+    //pthread_mutex_lock(&datamutex);
     if(f) Forbidden = 1;
     else Forbidden = 0;
     int curt = (int) time(NULL);
@@ -598,7 +755,7 @@ void forbid_observations(int f){
     collected_data[NLASTAHTUNG].time = curt;
     sprintf(collected_data[NAHTUNGRSN].value.str, "FORBID");
     collected_data[NAHTUNGRSN].time = curt;
-    pthread_mutex_unlock(&datamutex);
+    //pthread_mutex_unlock(&datamutex);
     DBG("Change FORBID status to %d", f);
 }
 

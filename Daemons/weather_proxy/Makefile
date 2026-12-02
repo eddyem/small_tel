@@ -1,6 +1,6 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -fPIC 
-#-DEBUG
+# -DEBUG
 LDFLAGS = -lrt -pthread -lusefull_macros
 
 all: weather_proxy libweather.so weather_clt_example chkweather

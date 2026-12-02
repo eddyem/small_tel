@@ -57,7 +57,7 @@ time_t get_pollT(){ return poll_interval;}
 sensordata_t *get_plugin(int N){
     if(N < 0 || N >= nplugins) return NULL;
     sensordata_t *s = allplugins[N];
-    if(!s || !sensor_alive(s)) s = NULL;
+    if(!sensor_alive(s)) s = NULL;
     return s;
 }
 

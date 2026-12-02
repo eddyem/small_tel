@@ -25,7 +25,8 @@ int main() {
     if(get_weather_data(&wd) == 0){
         char strt[64];
         struct tm *T = localtime(&wd.last_update);
-        strftime(strt, 63, "%F %T", T);
+        if(T) strftime(strt, 63, "%F %T", T);
+        else memcpy(strt, "[strftime() error]", 19);
         printf("Windmax=%.1f\nRain=%d\nClouds=%.1f\nWind=%.1f\nExttemp=%.1f\n"
                "Pres=%.1f\nHumid=%.1f\nMeteo=local\nForceOFF=%d\nWeather=%d\nWeatherTime=%d [%s]\n",
                wd.windmax, wd.rain, wd.clouds, wd.wind, wd.exttemp,

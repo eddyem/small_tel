@@ -95,6 +95,7 @@ void common_kill(sensordata_t *s){
             if(0 == pthread_cancel(s->thread)){
                 DBG("%s main thread canceled, join", s->name);
                 pthread_join(s->thread, NULL);
+                pthread_mutex_unlock(&s->valmutex);
                 DBG("Done");
             }
         }
@@ -103,8 +104,10 @@ void common_kill(sensordata_t *s){
     if(s->ringbuffer) sl_RB_delete(&s->ringbuffer);
     FREE(s->values);
     s->Nvalues = 0;
-    if(s->privdatafree) s->privdatafree(s->privdata);
-    else FREE(s->privdata);
+    if(s->privdata){
+        if(s->privdatafree) s->privdatafree(s->privdata);
+        else FREE(s->privdata);
+    }
     DBG("Sensor '%s' killed", s->name);
     if(s->path[0]) LOGERR("Sensor '%s' @ '%s' killed", s->name, s->path);
     else LOGERR("Sensor '%s' killed", s->name);

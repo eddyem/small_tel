@@ -62,8 +62,8 @@ static sl_option_t opts[] = {
     {"node",    NEED_ARG,   NULL,   'n',    arg_string, APTR(&G.node),      "node to connect (host:port or UNIX socket name)"},
     {"logfile", NEED_ARG,   NULL,   'l',    arg_string, APTR(&G.logfile),   "save logs to file"},
     {"pidfile", NEED_ARG,   NULL,   'p',    arg_string, APTR(&G.pidfile),   "pidfile name (default: " DEFAULT_PID ")"},
-    {"isunix",  NO_ARGS,    NULL,   'u',    arg_string, APTR(&G.isunix),    "use UNIX socket instead of network"},
-    {"verbose", NO_ARGS,    NULL,   'v',    arg_none,    APTR(&G.verb),     "verbose level (each -v increases)"},
+    {"isunix",  NO_ARGS,    NULL,   'u',    arg_int,    APTR(&G.isunix),    "use UNIX socket instead of network"},
+    {"verbose", NO_ARGS,    NULL,   'v',    arg_none,   APTR(&G.verb),      "verbose level (each -v increases)"},
     {"fitsheader",NEED_ARG, NULL,   'f',    arg_string, APTR(&G.fitsheader),"fits-header for weather data"},
     end_option
 };
@@ -163,9 +163,10 @@ static void cleanup_ipc(void){
 // update record of FITS header
 static void FITS_update(const char *line, int finish){
     static FILE *tmp = NULL;
-    static char templ[32]; // temporary file name
+    static char templ[PATH_MAX]; // temporary file name
     if(!tmp){ // try to create new temporary file
-        sprintf(templ, "%sXXXXXX", G.fitsheader);
+        size_t l = snprintf(templ, PATH_MAX-1, "%sXXXXXX", G.fitsheader);
+        if(l >= PATH_MAX-1) templ[PATH_MAX-1] = 0;
         int fd = mkstemp(templ);
         if(fd < 0){
             WARN("mkstemp()");
@@ -272,15 +273,17 @@ static void run_daemon(){
     if(!sock){
         DBG("Can't connect");
         LOGERR("Can't connect to meteodaemon over socket with node %s", G.node);
-        return;
     }
     LOGMSG("Connected to meteodaemon %s", G.node);
     memcpy(&new_data, shared_data, sizeof(weather_data_t));
     time_t lastert = time(NULL);
+    int goterr = 0;
 
     while(running){
         time_t tnow = time(NULL);
-        int req = -1, goterr = 0;
+        int req = -1;
+        memset(&new_data, 0, sizeof(new_data));
+        new_data.weather = WEATHER_PROHIBITED; // init with worse case
         if(sock) req = request_weather_data(sock);
         if(req == -1){
             int diff = tnow - lastert;
@@ -300,7 +303,7 @@ static void run_daemon(){
         }else if(req == 0) lastert = tnow;
         else goterr = 0;
 
-        while(sl_sock_readline(sock, line, 255) > 0){
+        while(sock && sl_sock_readline(sock, line, 255) > 0){
             DBG("Parse '%s'", line);
             parse_line(line, &new_data);
         }
