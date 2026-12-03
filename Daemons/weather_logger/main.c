@@ -39,10 +39,8 @@ void signals(int signo){
     if(0 == childpid){
         if(signo == SIGUSR1){ // reload logs after rotating
             DBG("Got USR1 -> reinit logs");
-            if(!reinit_logs()){
-                stop_server();
-                catchsig = signo;
-            }else signal(signo, signals);
+            reinit_logs();
+            signal(signo, signals);
         }else{ // kill
             DBG("Got %d -> kill", signo);
             stop_server();
@@ -51,7 +49,6 @@ void signals(int signo){
     }else{ // throw signal to child
         if(signo > 0){
             kill(childpid, signo);
-            LOGMSG("Send received signal %d to child", signo);
             if(signo != SIGUSR1) catchsig = signo;
             else signal(signo, signals);
         }else catchsig = signo;

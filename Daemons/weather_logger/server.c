@@ -135,6 +135,7 @@ static bool write2fd(senslog_t *sensor, const char *str, size_t len){
         if(l < 0) break;
         len -= l;
         ptr += l;
+        written += l;
     }
     if(written != len){
         LOGERR("Can't write '%s' to file %s: %s", str, sensor->path, strerror(errno));
@@ -178,7 +179,6 @@ static ssize_t get_answer_line(sl_sock_t *sock, char *buf, size_t buflen){
         else if(len < 0){
             WARNX("Seems like server disconnected");
             LOGWARN("Error reading server answer, disconnected?");
-            sensors_delete();
         }
     }
     DBG("len=%zd, tend=%g", len, sl_dtime());
@@ -290,7 +290,7 @@ static bool create_db_file(senslog_t *sensor){
         WARNX("create_db_file() should be called only with fully initialized `sensor`");
         return false;
     }
-    LOGMSG("Try to create new DB file for '%s'", sensor);
+    LOGMSG("Try to create new DB file for '%s'", sensor->sensname);
     int num = sensor->idx; // try to start from sensor's index
     for(; num <= 99; ++num){
         snprintf(sensor->path, PATH_MAX, dbfilename_mask, DBpath, num);
@@ -385,13 +385,13 @@ static bool prepare_files(sl_sock_t *sock){
     LOGMSG("Prepare files for DB");
     for(int i = 0; i < Nsensors; ++i){
         senslog_t *sensor = &sensors[i];
-        if(!sensor->initialized && !get_sensor_keys(sensor, sock)) return false;
+        if(!sensor->sensname || sensor->nvalues < 1 || (!sensor->initialized && !get_sensor_keys(sensor, sock))) continue;
         DBG("Check if there's something for sensor[%d]", i);
         if(!find_old_file(sensor)){ // create new file
             DBG("Nothing found, try to create new");
             if(!create_db_file(sensor)){
                 DBG("Oops: can't create");
-                return false;
+                LOGERR("Can't create DB file for sensor '%s'", sensor->sensname);
             }
         }
         sensor->buflen = 0;
@@ -404,7 +404,7 @@ static bool prepare_files(sl_sock_t *sock){
 static bool analyse_list(sl_sock_t *sock){
     FNAME();
     char str[BUFSIZ], key[SL_KEY_LEN], value[SL_VAL_LEN];
-    ssize_t got;
+    ssize_t got = -1;
     while((got = get_answer_line(sock, str, BUFSIZ)) > 0){
         DBG("Got answer: %s", str);
         if(2 != sl_get_keyval(str, key, value)){
@@ -421,19 +421,19 @@ static bool analyse_list(sl_sock_t *sock){
         DBG("Got key '%s' with idx=%d", str, idx);
         if(Nsensors <= idx){
             int oldN = Nsensors;
-            Nsensors = idx + 1;
             senslog_t *old_sensors = sensors;
             sensors = realloc(sensors, Nsensors * sizeof(senslog_t));
             if(!sensors){
                 sensors = old_sensors; // restore old pointer instead of NULL
-                sensors_delete();
                 LOGERR("analyse_list(): error in realloc()");
                 WARNX("analyse_list(): error in realloc()");
-                return false;
+                return true;
             }
+            Nsensors = idx + 1;
             bzero(&sensors[oldN], sizeof(senslog_t)*(Nsensors - oldN));
         }
         senslog_t *sensor = &sensors[idx];
+        if(!sensor) return true;
         if(0 == strcmp(str, key_pluginname)){ // found plugin name -> fill this field
             if(sensor->sensname) free(sensor->sensname);
             sensor->sensname = strdup(value);
@@ -463,14 +463,12 @@ static bool analyse_list(sl_sock_t *sock){
     bool ans = true;
     for(int i = 0; i < Nsensors; ++i){
         senslog_t *sensor = &sensors[i];
+        if(!sensor || !sensor->sensname || sensor->nvalues < 1) continue;
         DBG("Check sensor %s with values %d", sensor->sensname, sensor->nvalues);
-        if(sensor->nvalues < 1){
-            LOGWARN("Zero keys for station %s", sensor->sensname);
-            ans = false; break;
-        }else LOGMSG("Found station '%s' with %d keys", sensor->sensname, sensor->nvalues);
+        LOGMSG("Found station '%s' with %d keys", sensor->sensname, sensor->nvalues);
     }
     if(ans) ans = prepare_files(sock);
-    if(ans == false) sensors_delete();
+    //if(ans == false) sensors_delete();
     return ans;
 }
 
@@ -503,7 +501,7 @@ static bool send_get_req(sl_sock_t *sock){
     char str[128];
     if(!sock || !sensors || Nsensors < 1) return false;
     for(int i = 0; i < Nsensors; ++i){
-        if(sensors[i].nvalues < 1) continue;
+        if(!sensors[i].sensname || sensors[i].nvalues < 1) continue;
         snprintf(str, 128, "%s=%d\n", commands[CMD_GET], sensors[i].idx);
         if(!send_request(sock, str)) return false;
     }
@@ -551,7 +549,7 @@ static bool poll_server_answers(sl_sock_t *sock){
                     if(trailingcommas > 0){
                         if(sensor->buflen + 2*trailingcommas > BUFSIZ-1){
                             WARNX("Sensor's buffer overfull");
-                            LOGWARN("Sensor %s: writing buffer overfull", sensor->idx);
+                            LOGWARN("Sensor %d: writing buffer overfull", sensor->idx);
                         }else{ // write trailing zeros to buffer
                             for(int i = 0; i < trailingcommas; ++i){
                                 sprintf(sensor->buf + sensor->buflen, ", ");

@@ -41,7 +41,7 @@ static sl_option_t opts[] = {
     {"node",    NEED_ARG,   NULL,   'n',    arg_string, APTR(&G.node),      "node to connect (host:port or UNIX socket name)"},
     {"logfile", NEED_ARG,   NULL,   'l',    arg_string, APTR(&G.logfile),   "save logs to file"},
     {"pidfile", NEED_ARG,   NULL,   'p',    arg_string, APTR(&G.pidfile),   "pidfile name (default: " DEFAULT_PID ")"},
-    {"isunix",  NO_ARGS,    NULL,   'u',    arg_string, APTR(&G.isunix),    "use UNIX socket instead of network"},
+    {"isunix",  NO_ARGS,    NULL,   'u',    arg_int,    APTR(&G.isunix),    "use UNIX socket instead of network"},
     {"verbose", NO_ARGS,    NULL,   'v',    arg_none,   APTR(&G.verb),      "verbose level (each -v increases)"},
     {"output",  NEED_ARG,   NULL,   'o',    arg_string, APTR(&G.bddir),     "output directory to store database"},
     {"interval",NEED_ARG,   NULL,   'i',    arg_double, APTR(&G.req_interval), "weather request interval, s (min: 0.2, max: 900)"},
