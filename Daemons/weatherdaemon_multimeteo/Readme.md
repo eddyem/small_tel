@@ -179,7 +179,7 @@ See `weathlib.h` for the full definition.
    descriptor, and free resources. Default `common_kill` handles most of this; plugins can override it.
    
 If the plugin is disconnected for some reason (for example, the network connection is lost), the
-daemon will try to reconnect every `reinit_delay` seconds.
+daemon will try to reconnect every `reinit_delay` seconds (60 by default).
 
 ### Available Plugins
 
@@ -284,8 +284,8 @@ Commands are sent as plain text strings, terminated by a newline.
 | `ismuted=<N>` | Return 1 if muted, 0 otherwise. |
 
 Reply format: each line is a FITS-like `KEY = value / comment` string; commands that set something
-usually echo back the variable and its new value. For `get=<N>` each `KEY` have a suffix in square
-brackets — number of plugin, e.g. `WIND[1]= 10.1 / Wind speed, m/s`.
+usually echo back the variable and its new value. For `get = <N>` each `KEY` have a suffix in square
+brackets — number of plugin, e.g. `WIND[1] = 10.1 / Wind speed, m/s`.
 
 ## Signals
 
@@ -295,7 +295,7 @@ brackets — number of plugin, e.g. `WIND[1]= 10.1 / Wind speed, m/s`.
 | `SIGHUP` | Ignored. |
 | `SIGUSR1` | Set manual FORBID (weather level == PROHIBITED). |
 | `SIGUSR2` | Clear manual FORBID. |
-| `SIGPIPE` | Logged, used to detect network plugins disconnections. |
+| `SIGPIPE` | Ignored. |
 
 ## Files
 

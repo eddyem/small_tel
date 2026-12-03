@@ -16,8 +16,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "weather_data.h"
+
 #include <stdio.h>
+#include <string.h>
+
+#include "weather_data.h"
 
 int main() {
     weather_data_t wd;

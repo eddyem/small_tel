@@ -6,6 +6,7 @@ fd.c
 main.c
 mainweather.c
 mainweather.h
+plugins/CMakeLists.txt
 plugins/bta_shdata.c
 plugins/bta_shdata.h
 plugins/btameteo.c

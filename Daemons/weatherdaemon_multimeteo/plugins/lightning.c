@@ -126,7 +126,7 @@ static void *mainthread(void *s){
             ssize_t got = read(sensor->fdes, buf, BUFSIZ);
             if(got > 0){
                 sl_RB_write(sensor->ringbuffer, (uint8_t*)buf, got);
-            }else if(got < 0){
+            }else if(got <= 0){
                 WARNX("Disconnected?");
                 break;
             }
@@ -179,6 +179,10 @@ static void *mainthread(void *s){
             sensor->freshdatahandler(sensor);
         }
         usleep(1000);
+    }
+    if(sensor->fdes > -1){
+        close(sensor->fdes);
+        sensor->fdes = -1;
     }
     return NULL;
 }

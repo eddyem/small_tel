@@ -28,7 +28,8 @@
 
 // server's sockets: net and local (UNIX)
 static sl_sock_t *netsocket = NULL, *localsocket;
-//static pthread_t netthread, locthread;
+volatile sig_atomic_t exitjob = 0, forbidobs = 0, permitobs = 0;
+
 
 // show user current time
 static sl_sock_hresult_e timehandler(sl_sock_t *client, _U_ sl_sock_hitem_t *item, _U_ const char *req){
@@ -258,8 +259,9 @@ static sl_sock_hresult_e forbidhandler(sl_sock_t *client, sl_sock_hitem_t *item,
     if(req){ // setter
         int l;
         if(!sl_str2i(&l, req)) return RESULT_BADVAL;
-        forbid_observations(l);
-        LOGWARN("Manual set by socket command FORBID=%d", is_forbidden());
+        if(l) forbidobs = 1;
+        else permitobs = 1;
+        LOGWARN("Manual set by socket command FORBID=%d", l);
     }
     snprintf(buf, 256, "%s = %d\n", item->key, is_forbidden());
     sl_sock_sendstrmessage(client, buf);
@@ -326,7 +328,7 @@ static sl_sock_hresult_e ismutedhandler(sl_sock_t *client, sl_sock_hitem_t *item
 
 // graceful closing socket: let client know that he's told to fuck off
 static void toomuch(int fd){
-    const char *m = "Try later: too much clients connected\n";
+    const char m[] = "Try later: too much clients connected\n";
     send(fd, m, sizeof(m)-1, MSG_NOSIGNAL);
     shutdown(fd, SHUT_WR);
     DBG("shutdown");
@@ -366,7 +368,7 @@ static sl_sock_hitem_t localhandlers[] = { // local - full amount of setters/get
     {forbidhandler, "forbid", "get/set/clear MANUAL FORBID flag", NULL},
     {forceoffhandler, "forceoff", "get/set/clear FORCE SHUTDOWN flag", NULL},
     {setlvlhandler, "setlevel", "set 'sense level' (0..3) for given plugin parameters, e.g. setlevel=1:WIND=3,HUMIDITY=3 - disable fields for station 1", NULL},
-    {wlevhandler, "weathlevel", "set/get current weather level (0..3): goog/bad/terrible/prohibited", NULL},
+    {wlevhandler, "weathlevel", "set/get current weather level (0..3): good/bad/terrible/prohibited", NULL},
     {ismutedhandler, "ismuted", "==1 if station is muted", NULL},
     {mutehandler, "mute", "pause station's data capture", NULL},
     {unmutehandler, "unmute", "continue station's data capture", NULL},
@@ -404,7 +406,7 @@ int start_servers(const char *netnode, const char *sockpath){
     // now run checking cycle
     int Nplugins = get_nplugins();
     time_t tstart = time(NULL), tcur;
-    while(1){
+    while(0 == exitjob){
         for(int i = 0; i < Nplugins; ++i){
             sensordata_t *s = get_plugin(i);
             if(sensor_alive(s)) continue;
@@ -420,15 +422,23 @@ int start_servers(const char *netnode, const char *sockpath){
                 }
             }
         }
-        while((tcur = time(NULL)) - tstart < WeatherConf.reinit_delay) sleep(1);
+        while((tcur = time(NULL)) - tstart < WeatherConf.reinit_delay){
+            if(forbidobs){
+                forbid_observations(1);
+                forbidobs = 0;
+                LOGWARN("User set observations FORBIDDEN");
+            }else if(permitobs){
+                forbid_observations(0);
+                permitobs = 0;
+                LOGWARN("User set observations PERMITTED");
+            }
+            usleep(10000);
+        }
         tstart = tcur;
     }
-    LOGERR("start_servers(): never reacheable point reached");
-    return TRUE; // should be never reached
-}
-
-void kill_servers(){
     sl_sock_delete(&localsocket);
     sl_sock_delete(&netsocket);
+    closeplugins();
     LOGMSG("Server sockets destroyed");
+    return TRUE;
 }

@@ -421,7 +421,7 @@ enum{
 #define  mod_vel_Z  (sdt->simvelz)
 #define  mod_vel_P  (sdt->simvelp)
 #define  mod_vel_F  (sdt->simvelf)
-#define  mod_vel_D  (sdt->simvelf)
+#define  mod_vel_D  (sdt->simveld)
 // telescope & hand correction state
 /*
  * 0x8000 - азимут положительный

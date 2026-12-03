@@ -94,7 +94,7 @@ static void *mainthread(void *s){
             ssize_t got = read(sensor->fdes, buf, 128);
             if(got > 0){
                 sl_RB_write(sensor->ringbuffer, (uint8_t*)buf, got);
-            }else if(got < 0){
+            }else if(got <= 0){
                 DBG("Disconnected?");
                 break;
             }
@@ -109,11 +109,14 @@ static void *mainthread(void *s){
                 ssize_t got = writedata(sensor->fdes, begging, sizeof(begging)-1);
                 if(got > 0) task = tnow + sensor->tpoll;
                 else if(got < 0){
-                    close(sensor->fdes);
-                    sensor->fdes = -1;
+                    break;
                 }
             }
         }
+    }
+    if(sensor->fdes > -1){
+        close(sensor->fdes);
+        sensor->fdes = -1;
     }
     // newer use `kill` here! Master will run it after main thread death
     return NULL;
@@ -127,6 +130,7 @@ int sensor_init(sensordata_t *s){
     s->fdes = fd;
     snprintf(s->name, NAME_LEN, "%s", SENSOR_NAME);
     s->values = MALLOC(val_t, NS);
+    s->Nvalues = NS;
     // don't use memcpy, as `values` could be aligned
     for(int i = 0; i < NS; ++i) s->values[i] = values[i];
     if(!(s->ringbuffer = sl_RB_new(BUFSIZ))){

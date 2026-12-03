@@ -22,8 +22,8 @@ typedef struct {
     float pressure;                 // atm. pressure, mmHg: "PRESSURE"
     float humidity;                 // humidity, percents: "HUMIDITY"
     int rain;                       // ==1 when rainy: "PRECIP"
-    int forceoff;                   // force power off (AC power lost or lightning)
-    time_t last_update;             // value of "TMEAS"
+    int forceoff;                   // force power off (AC power lost / lightning / user signal)
+    time_t last_update;             // value of "TWEATH"
 } weather_data_t;
 
 int get_weather_data(weather_data_t *data);

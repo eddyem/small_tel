@@ -63,7 +63,7 @@ static int getpar(char *string, double *Val, char *Name){
     char *endptr;
     *Val = strtod(p, &endptr);
     //DBG("eptr=%s, val=%g", endptr, *Val);
-    if(endptr == string){
+    if(endptr == p){
         WARNX("Double value not found");
         return FALSE;
     }
@@ -93,7 +93,7 @@ static void *mainthread(void *s){
             ssize_t got = read(sensor->fdes, buf, BUFSIZ);
             if(got > 0){
                 sl_RB_write(sensor->ringbuffer, (uint8_t*)buf, got);
-            }else if(got < 0){
+            }else if(got <= 0){
                 DBG("Disconnected?");
                 break;
             }
@@ -107,52 +107,43 @@ static void *mainthread(void *s){
             DBG("Got next: %s", buf);
             pthread_mutex_lock(&sensor->valmutex);
             double d;
-            //int Ngot = 0;
             if(getpar(buf, &d, "RE")){
-                //++Ngot;
                 sensor->values[NPRECIPLVL].value.f = (float) d;
                 sensor->values[NPRECIPLVL].time = tnow;
                 DBG("Got precip. lvl: %g", d);
             }
             if(getpar(buf, &d, "RT")){
-                //++Ngot;
                 sensor->values[NPRECIP].value.u = (d > 0.) ? 1 : 0;
                 sensor->values[NPRECIP].time = tnow;
                 DBG("Got precip.: %g", d);
             }
             if(getpar(buf, &d, "WU")){
-                //++Ngot;
                 sensor->values[NCLOUDS].value.f = (float) d;
                 sensor->values[NCLOUDS].time = tnow;
                 DBG("Got clouds.: %g", d);
             }
             if(getpar(buf, &d, "TE")){
-                //++Ngot;
                 sensor->values[NAMB_TEMP].value.f = (float) d;
                 sensor->values[NAMB_TEMP].time = tnow;
                 DBG("Got ext. T: %g", d);
             }
             if(getpar(buf, &d, "WG")){
-                //++Ngot;
                 d /= 3.6;
                 DBG("Wind: %g", d);
                 sensor->values[NWIND].value.f = (float) d;
                 sensor->values[NWIND].time = tnow;
             }
             if(getpar(buf, &d, "WR")){
-                //++Ngot;
                 sensor->values[NWINDDIR].value.f = (float) d;
                 sensor->values[NWINDDIR].time = tnow;
                 DBG("Winddir: %g", d);
             }
             if(getpar(buf, &d, "DR")){
-                //++Ngot;
                 sensor->values[NPRESSURE].value.f = (float) (d * 0.7500616);
                 sensor->values[NPRESSURE].time = tnow;
                 DBG("Pressure: %g", d);
             }
             if(getpar(buf, &d, "FE")){
-                //++Ngot;
                 sensor->values[NHUMIDITY].value.f = (float) d;
                 sensor->values[NHUMIDITY].time = tnow;
                 DBG("Humidity: %g", d);
@@ -160,6 +151,10 @@ static void *mainthread(void *s){
             pthread_mutex_unlock(&sensor->valmutex);
             if(sensor->freshdatahandler) sensor->freshdatahandler(sensor);
         }
+    }
+    if(sensor->fdes > -1){
+        close(sensor->fdes);
+        sensor->fdes = -1;
     }
     return NULL;
 }

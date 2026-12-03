@@ -88,7 +88,6 @@ enum{
     OID_AMOUNT
 };
 
-static netsnmp_session *snmp_session;
 static oid anOID[OID_AMOUNT][MAX_OID_LEN];
 static size_t anOID_len[OID_AMOUNT];
 
@@ -113,12 +112,12 @@ static void *mainthread(void *s){
     double t0 = sl_dtime();
     sensordata_t *sensor = (sensordata_t *)s;
     netsnmp_pdu *pdu, *response;
-    while(sensor->fdes > -1){
+    while(sensor->fdes > -1 && sensor->privdata){
         //DBG("run");
         pdu = snmp_pdu_create(SNMP_MSG_GET);
         for(int i = 0; i < OID_AMOUNT; ++i)
             snmp_add_null_var(pdu, anOID[i], anOID_len[i]);
-        int status = snmp_synch_response(snmp_session, pdu, &response);
+        int status = snmp_synch_response((netsnmp_session*) sensor->privdata, pdu, &response);
         //DBG("status = %d", status);
         if(status == STAT_SUCCESS && response->errstat == SNMP_ERR_NOERROR){
             time_t curt = time(NULL);
@@ -153,13 +152,22 @@ static void *mainthread(void *s){
         while(sl_dtime() - t0 < sensor->tpoll) usleep(500);
         t0 = sl_dtime();
     }
+    sensor->fdes = -1;
+    sensor->thread = 0;
     return NULL;
 }
 
 static void snmp_kill(sensordata_t *s){
     s->fdes = -1;
-    pthread_join(s->thread, NULL);
-    snmp_close(snmp_session);
+    if(s->thread){
+        pthread_join(s->thread, NULL);
+        s->thread = 0;
+    }
+    netsnmp_session* session = (netsnmp_session*) s->privdata;
+    if(session){
+        if(session->peername) FREE(session->peername);
+        snmp_close(session);
+    }
     common_kill(s);
 }
 
@@ -167,24 +175,29 @@ int sensor_init(sensordata_t *s){
     FNAME();
     if(!s || !s->path[0]) return FALSE;
 
-    netsnmp_session session;
+    s->privdata = MALLOC(netsnmp_session, 1);
+    if(!s->privdata) return FALSE;
+
+    netsnmp_session* session = (netsnmp_session*) s->privdata;
     init_snmp("snmpapp");
 
-    snmp_sess_init(&session);
-    session.version = SNMP_VERSION_1;
-    session.community = (u_char *)"public";
-    session.community_len = strlen((const char *)session.community);
+    snmp_sess_init(session);
+    session->version = SNMP_VERSION_1;
+    session->community = (u_char *)"public";
+    session->community_len = strlen((const char *)session->community);
 
     DBG("PATH: %s", s->path);
 
     const char *colon = strchr(s->path, ':');
-    if(colon) ++colon; // omit "N:" in field "N:host"
-    session.peername = strdup(colon);
+    if(colon){
+        ++colon; // omit "N:" in field "N:host"
+        session->peername = strdup(colon);
+    }else session->peername = strdup(s->path);
 
-    snmp_session = snmp_open(&session);
-    if(!snmp_session){
-        snmp_sess_perror("snmp_open", &session);
-        FREE(session.peername);
+    if(!snmp_open(session)){
+        snmp_sess_perror("snmp_open", session);
+        FREE(session->peername);
+        FREE(s->privdata);
         return FALSE;
     }
 

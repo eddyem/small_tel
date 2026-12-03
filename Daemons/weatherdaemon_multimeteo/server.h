@@ -21,5 +21,8 @@
 // maximal amount of simultaneous clients connected
 #define MAX_CLIENTS     (30)
 
+#include <signal.h>
+
+extern volatile sig_atomic_t exitjob, forbidobs, permitobs;
+
 int start_servers(const char *netnode, const char *sockpath);
-void kill_servers();

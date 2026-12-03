@@ -1,5 +1,5 @@
 The `weather_proxy` package offers a lightweight daemon (`weather_proxy`) that receives data from
-[`supermeteodaemon`](https://github.com/eddyem/small_tel/tree/master/Daemons/weatherdaemon_multimeteo)
+[`superweatherdaemon`](https://github.com/eddyem/small_tel/tree/master/Daemons/weatherdaemon_multimeteo)
 via a TCP or UNIX socket, parses it, and makes it available locally through a
 shared memory segment. A client library (`libweather.so`) and a simple command-line utility
 (`chkweather`) are also provided to easily retrieve and check weather conditions.
@@ -187,7 +187,7 @@ pairs (FITS-header style).
 2. **weather_proxy** connects to the socket, sends a `"get\n"` command, and parses the incoming
 lines.
 3. It extracts the fields: `WEATHER`, `WINDMAX1`, `PRECIP`, `CLOUDS`, `WIND`, `EXTTEMP`,
-`PRESSURE`, `HUMIDITY`, `FORCEOFF`, and `TMEAS` (the timestamp).
+`PRESSURE`, `HUMIDITY`, `FORCEOFF`, and `TWEATH` (the timestamp).
 4. The data is stored in a POSIX shared memory segment (`/weather_shm`) and is protected by a named
 semaphore (`/weather_sem`).
 5. Client applications (like `chkweather` or your own code) use `get_weather_data()` to read the
@@ -209,7 +209,8 @@ them. So you can send them simply by `killall -sUSR1 weather_proxy`.
 If the `-f <file>` option is given, the daemon writes each received `KEY=VALUE` line to a temporary
 file and, when the data set is complete (i.e., the `TWEATH` line is received), it atomically
 replaces the target file. This produces a plain‑text file that can be used as a FITS header or for
-other applications.
+other applications. The empty file creates at start and deletes on graceful exit (check TWEATH, as file
+could be leave if daemon was killed with `kill -9`).
 
 Example generated file:
 

@@ -26,14 +26,14 @@
 // static const char *emultemplate = "0R0,S=1.9,D=217.2,P=787.7,T=10.8,H=69.0,R=31.0,Ri=0.0,Rs=Y";
 
 enum{
-    NWIND,
-    NWINDDIR,
-    NHUMIDITY,
-    NAMB_TEMP,
-    NPRESSURE,
-    NPRECIP,
-    NPRECIPLVL,
-    NPRECIPINT,
+    NWIND,      // speed in m/s
+    NWINDDIR,   // direction from north
+    NHUMIDITY,  // humidity in percents
+    NAMB_TEMP,  // outern temperature in degC
+    NPRESSURE,  // pressure in hPa
+    NPRECIP,    // ==1 if it's raining
+    NPRECIPLVL, // cumulative rain level (mm)
+    NPRECIPINT, // rain rate, mm/h
     NAMOUNT
 };
 
@@ -49,65 +49,52 @@ static const val_t values[NAMOUNT] = {
 };
 
 typedef struct{
-    double windspeed;   // speed in m/s
-    double winddir;     // direction from north
-    double pressure;    // pressure in hPa
-    double temperature; // outern temperature in degC
-    double humidity;    // humidity in percents
-    double rainfall;    // cumulative rain level (mm)
-    double rainrate;    // rain rate, mm/h
-    double israin;      // ==1 if it's raining
-} weather_t;
-
-typedef struct{
     const char *parname;    // parameter started value
     int isboolean;          // ==1 if answer Y/N
     int parlen;             // parameter length in bytes
-    double *weatherpar;     // data target
+    int index;              // index in data array
 } wpair_t;
 
-static weather_t lastweather;
+//static weather_t lastweather;
 
 static const wpair_t wpairs[] = {
-    {"S=", 0, 2, &lastweather.windspeed},
-    {"D=", 0, 2, &lastweather.winddir},
-    {"P=", 0, 2, &lastweather.pressure},
-    {"T=", 0, 2, &lastweather.temperature},
-    {"H=", 0, 2, &lastweather.humidity},
-    {"R=", 0, 2, &lastweather.rainfall},
-    {"Ri=",0, 3, &lastweather.rainrate},
-    {"Rs=",1, 3, &lastweather.israin},
-    {NULL, 0, 0, NULL}
+    {"S=", 0, 2, NWIND},
+    {"D=", 0, 2, NWINDDIR},
+    {"P=", 0, 2, NPRESSURE},
+    {"T=", 0, 2, NAMB_TEMP},
+    {"H=", 0, 2, NHUMIDITY},
+    {"R=", 0, 2, NPRECIPLVL},
+    {"Ri=",0, 3, NPRECIPINT},
+    {"Rs=",1, 3, NPRECIP},
+    {NULL, 0, 0, 0}
 };
 
-static int parseans(char *str){
+static int parseans(sensordata_t *sensor, char *str){
     int ncollected = 0;
+    if(!sensor || !sensor->privdata) return 0;
     if(strncmp(str, "0R0,", 4)){
         WARNX("Wrong answer");
         LOGWARN("poll_device() get wrong answer: %s", str);
         return 0;
     }
+
     // init with NaNs
-    const wpair_t *el = wpairs;
-    while(el->parname){
-        *el->weatherpar = NAN;
-        ++el;
-    }
+    double *lastweather = (double*) sensor->privdata;
+    for(int i = 0; i < NAMOUNT; ++i) lastweather[i] = NAN;
+
     char *token = strtok(str, ",");
     while(token){
-        el = wpairs;
+        const wpair_t *el = wpairs;
         while(el->parname){
             if(strncmp(token, el->parname, el->parlen) == 0){ // found next parameter
                 token += el->parlen;
                 char *endptr;
                 if(el->isboolean){
-                    *el->weatherpar = (*token == 'Y') ? 1. : 0.;
+                    lastweather[el->index] = (*token == 'Y') ? 1. : 0.;
                     ++ncollected;
                 }else{
-                    *el->weatherpar = strtod(token, &endptr);
-                    if(endptr == token){
-    //                    DBG("Wrong double value %s", token);
-                    }else ++ncollected;
+                    lastweather[el->index] = strtod(token, &endptr);
+                    if(endptr != token) ++ncollected; // good double
                 }
                 break;
             }
@@ -124,7 +111,7 @@ static void *mainthread(void *s){
     char buf[BUFSIZ];
     time_t tpoll = 0;
     sensordata_t *sensor = (sensordata_t *)s;
-    while(sensor->fdes > -1){
+    while(sensor->fdes > -1 && sensor->privdata){
         time_t tnow = time(NULL);
         if(tnow - tpoll >= sensor->tpoll){
             if(6 != write(sensor->fdes, "!0R0\r\n", 6)){
@@ -142,7 +129,7 @@ static void *mainthread(void *s){
             ssize_t got = read(sensor->fdes, buf, BUFSIZ);
             if(got > 0){
                 sl_RB_write(sensor->ringbuffer, (uint8_t*)buf, got);
-            }else if(got < 0){
+            }else if(got <= 0){
                 DBG("Disconnected?");
                 break;
             }
@@ -151,46 +138,30 @@ static void *mainthread(void *s){
             WARNX("Overfull? Clear data from ring buffer");
             sl_RB_clearbuf(sensor->ringbuffer);
         }
-        if(sl_RB_readline(sensor->ringbuffer, buf, BUFSIZ-1) > 0 && parseans(buf) > 0){
+        double *lastweather = (double*)sensor->privdata;
+        if(sl_RB_readline(sensor->ringbuffer, buf, BUFSIZ-1) > 0 && parseans(sensor, buf) > 0){
             tnow = time(NULL);
             pthread_mutex_lock(&sensor->valmutex);
-            if(!isnan(lastweather.rainfall)){
-                sensor->values[NPRECIPLVL].value.f = (float) lastweather.rainfall;
-                sensor->values[NPRECIPLVL].time = tnow;
+            for(int idx = 0; idx < NAMOUNT; ++idx){
+                if(idx == NPRECIP) continue;
+                if(!isnan(lastweather[idx])){
+                    sensor->values[idx].value.f = (float) lastweather[idx];
+                    sensor->values[idx].time = tnow;
+                }
             }
-            if(!isnan(lastweather.rainrate)){
-                sensor->values[NPRECIPINT].value.f = (float) lastweather.rainrate;
-                sensor->values[NPRECIPINT].time = tnow;
-            }
-            if(!isnan(lastweather.israin)){
-                sensor->values[NPRECIP].value.u = (lastweather.israin > 0.) ? 1 : 0;
+            if(!isnan(lastweather[NPRECIP])){
+                sensor->values[NPRECIP].value.u = (lastweather[NPRECIP] > 0.) ? 1 : 0;
                 sensor->values[NPRECIP].time = tnow;
-            }
-            if(!isnan(lastweather.temperature)){
-                sensor->values[NAMB_TEMP].value.f = (float) lastweather.temperature;
-                sensor->values[NAMB_TEMP].time = tnow;
-            }
-            if(!isnan(lastweather.windspeed)){
-                sensor->values[NWIND].value.f = (float) lastweather.windspeed;
-                sensor->values[NWIND].time = tnow;
-            }
-            if(!isnan(lastweather.winddir)){
-                sensor->values[NWINDDIR].value.f = (float) lastweather.winddir;
-                sensor->values[NWINDDIR].time = tnow;
-            }
-            if(!isnan(lastweather.pressure)){
-                sensor->values[NPRESSURE].value.f = (float) (lastweather.pressure * 0.7500616); // mmHg instead of hPa!
-                sensor->values[NPRESSURE].time = tnow;
-            }
-            if(!isnan(lastweather.humidity)){
-                sensor->values[NHUMIDITY].value.f = (float) lastweather.humidity;
-                sensor->values[NHUMIDITY].time = tnow;
             }
             pthread_mutex_unlock(&sensor->valmutex);
             if(sensor->freshdatahandler) sensor->freshdatahandler(sensor);
         }
     }
-    // newer use `kill` here! Master will run it after main thread death
+    if(sensor->fdes > -1){
+        close(sensor->fdes);
+        sensor->fdes = -1;
+    }
+    sensor->thread = 0;
     return NULL;
 }
 
@@ -199,6 +170,8 @@ int sensor_init(sensordata_t *s){
     if(!s) return FALSE;
     int fd = getFD(s->path);
     if(fd < 0) return FALSE;
+    s->privdata = MALLOC(double, NAMOUNT); // private array for parser
+    if(!s->privdata) return FALSE;
     snprintf(s->name, NAME_LEN, "%s", SENSOR_NAME);
     s->fdes = fd;
     s->values = MALLOC(val_t, NAMOUNT);
@@ -206,6 +179,7 @@ int sensor_init(sensordata_t *s){
     s->Nvalues = NAMOUNT;
     if(!(s->ringbuffer = sl_RB_new(BUFSIZ)) ||
         pthread_create(&s->thread, NULL, mainthread,  (void*)s)){
+        FREE(s->privdata);
         return FALSE;
     }
     return TRUE;

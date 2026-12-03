@@ -115,7 +115,7 @@ typedef struct sensordata_t{
     sl_ringbuffer_t *ringbuffer; // ringbuffer for device reading
     time_t tpoll;           // forced polling time for sensor
     void (*freshdatahandler)(struct sensordata_t*); // handler of fresh data
-    void (*privdatafree)(void*); // free private data (if don't wanna write own `kill` instead of `common kill`
+    void (*privdatafree)(void*); // custom `free` for private data
     void *privdata;         // some private data like struct
 } sensordata_t;
 

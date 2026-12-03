@@ -129,8 +129,8 @@ int weather_level(int newlvl){
 int force_off(int flag){
     DBG("Force OFF to %d", flag);
     if(flag > -1 && flag < 2){
-        pthread_mutex_lock(&datamutex);
         uint32_t curt = time(NULL);
+        pthread_mutex_lock(&datamutex);
         int oldval = collected_data[NFORCEDSHTDN].value.u;
         collected_data[NFORCEDSHTDN].value.u = (uint32_t)flag;
         if(flag) collected_data[NFORCEDSHTDN].time = curt;
@@ -540,7 +540,7 @@ static void update_additional(val_t *value){
  * @param curlevel - current max weather level
  * @param curvalue - current value of sensor data
  * @param curcond - conditions for given value
- * @return 0 if level wasn't changed, or +1 if was increased
+ * @return 0 if level wasn't changed (or decreased), or +1 if was increased
  */
 static int chkweatherlevel(uint32_t *curlevel, double curvalue, weather_cond_t const *curcond){
     int rtn = 0;
@@ -562,7 +562,7 @@ static int chkweatherlevel(uint32_t *curlevel, double curvalue, weather_cond_t c
         DBG("---> new level is TERRIBLE, val=%g", (curcond->negflag) ? -curvalue : curvalue);
     }else if(curvalue > bad) newlevel = WEATHER_BAD;
     else if(curvalue < good) newlevel = WEATHER_GOOD;
-    if(newlevel == -1) return 0;
+    if(newlevel == -1) return 0; // level didn't increased
     time_t curt = time(NULL);
     if(curcond->shtdnflag && newlevel >= WEATHER_TERRIBLE){
         DBG("Forced shutdown flag is set, curvalue: %g", (curcond->negflag) ? -curvalue : curvalue);
@@ -746,16 +746,15 @@ void refresh_sensval(sensordata_t *s){
 
 // set/clear `forbid` flag (by signals USR1 and USR2)
 void forbid_observations(int f){
-    //pthread_mutex_lock(&datamutex);
+    int curt = (int) time(NULL);
+    pthread_mutex_lock(&datamutex);
     if(f) Forbidden = 1;
     else Forbidden = 0;
-    int curt = (int) time(NULL);
-    // don't use mutexes here as this function called from signal handler
     collected_data[NLASTAHTUNG].value.u = curt;
     collected_data[NLASTAHTUNG].time = curt;
     sprintf(collected_data[NAHTUNGRSN].value.str, "FORBID");
     collected_data[NAHTUNGRSN].time = curt;
-    //pthread_mutex_unlock(&datamutex);
+    pthread_mutex_unlock(&datamutex);
     DBG("Change FORBID status to %d", f);
 }
 

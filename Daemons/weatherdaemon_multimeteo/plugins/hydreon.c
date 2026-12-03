@@ -163,7 +163,7 @@ static void *mainthread(void *s){
             if(got > 0){
                 //DBG("write into buffer: %s[%zd]", buf, got);
                 sl_RB_write(sensor->ringbuffer, (uint8_t*)buf, got);
-            }else if(got < 0){
+            }else if(got <= 0){
                 DBG("Disconnected?");
                 break;
             }
@@ -188,6 +188,10 @@ static void *mainthread(void *s){
                 if(sensor->freshdatahandler) sensor->freshdatahandler(sensor);
             }
         }
+    }
+    if(sensor->fdes > -1){
+        close(sensor->fdes);
+        sensor->fdes = -1;
     }
     return NULL;
 }

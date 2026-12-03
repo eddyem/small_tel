@@ -52,13 +52,11 @@ time_t get_pollT(){ return poll_interval;}
  * @brief get_plugin - get link to opened plugin
  * @param o (o) - plugin with given index
  * @param N - index in `allplugins`
- * @return NULL if failed or pointer
+ * @return NULL if N is wrong
  */
 sensordata_t *get_plugin(int N){
     if(N < 0 || N >= nplugins) return NULL;
-    sensordata_t *s = allplugins[N];
-    if(!sensor_alive(s)) s = NULL;
-    return s;
+    return allplugins[N];
 }
 
 // TODO: fix for usage with several identical meteostations

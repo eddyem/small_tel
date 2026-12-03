@@ -50,12 +50,12 @@ typedef struct{
     char *fitsheader;       // FITS-header with collected weather data
 } glob_pars;
 
-static pid_t childpid;
+static pid_t childpid = 0;
 static int shm_fd = -1;
 static int forbidden = 0;
+static volatile sig_atomic_t forbid = 0, permit = 0, running = 1;
 static sem_t *sem = NULL;
 static weather_data_t *shared_data = NULL;
-static volatile int running = 1;
 static glob_pars G = {.pidfile = DEFAULT_PID};
 
 static sl_option_t opts[] = {
@@ -69,34 +69,21 @@ static sl_option_t opts[] = {
 };
 
 void signals(int signo){
-    if(signo){
+    if(signo > 0){
         if(signals != signal(signo, SIG_IGN)) exit(signo); // function called "as is", before sig registration
         if(childpid == 0){ // child -> test USR1/USR2
-            LOGDBG("Child gotta signal %d", signo);
             if(signo == SIGUSR1){
-                forbidden = 1;
-                LOGMSG("Got signal `observations forbidden`");
+                forbid = 1;
                 signal(signo, signals);
                 return;
             }else if(signo == SIGUSR2){
-                forbidden = 0;
-                LOGMSG("Got signal `observations permitted`");
+                permit = 1;
                 signal(signo, signals);
                 return;
             }
         }
     }
-    if(childpid){ // master
-        LOGERR("Main process exits with status %d", signo);
-        if(G.pidfile) unlink(G.pidfile);
-        if(G.fitsheader) unlink(G.fitsheader);
-        exit(1);
-    }else{ // child
-        if(running){
-            LOGERR("Stop running");
-            running = 0; // let make cleanup
-        }
-    }
+    running = 0; // let make cleanup
 }
 
 static int init_ipc(void){
@@ -131,6 +118,7 @@ static int init_ipc(void){
         }
     }
     memset(shared_data, 0, sizeof(weather_data_t));
+    shared_data->weather = WEATHER_TERRIBLE;
     // create samaphore if no
     sem = sem_open(SEM_NAME, O_CREAT, 0666, 1);
     if(sem == SEM_FAILED){
@@ -177,6 +165,8 @@ static void FITS_update(const char *line, int finish){
         if(!tmp){
             WARN("fdopen()");
             LOGERR("Error in fdopen()");
+            close(fd);
+            unlink(templ);
             return;
         }
     }
@@ -205,53 +195,50 @@ static void update_shm(weather_data_t *data){
 static void parse_line(const char *line, weather_data_t *data) {
     char key[SL_KEY_LEN];
     char value[SL_VAL_LEN];
+    int finishFITS = 0; // == 1 to finish fields and refresh file
 
-    int update = 0; // 0 for updating, 1 for finishing, -1 for error
-
-    if(sl_get_keyval(line, key, value)){
-        if(strcmp(key, "WEATHER") == 0){
-            data->weather = (weather_condition_t) atoi(value);
-            printf("got weather: %d\n", data->weather);
-        }else if (strcmp(key, "WINDMAX1") == 0){
-            data->windmax = atof(value);
-            printf("got windmax: %g\n", data->windmax);
-        }else if (strcmp(key, "PRECIP") == 0){
-            data->rain = atoi(value);
-            printf("got rain: %d\n", data->rain);
-        }else if (strcmp(key, "CLOUDS") == 0){
-            data->clouds = atof(value);
-            printf("got clouds: %g\n", data->clouds);
-        }else if (strcmp(key, "WIND") == 0){
-            data->wind = atof(value);
-            printf("got wind: %g\n", data->wind);
-        }else if (strcmp(key, "EXTTEMP") == 0){
-            data->exttemp = atof(value);
-            printf("got temp: %g\n", data->exttemp);
-        }else if (strcmp(key, "PRESSURE") == 0){
-            data->pressure = atof(value);
-            printf("got pressure: %g\n", data->pressure);
-        }else if (strcmp(key, "HUMIDITY") == 0){
-            data->humidity = atof(value);
-            printf("got humidity: %g\n", data->humidity);
-        }else if (strcmp(key, "FORCEOFF") == 0){
-            data->forceoff = atoi(value);
-        }else if (strcmp(key, "TWEATH") == 0){ // last line in message -> update
-            data->last_update = atof(value);
-            if(forbidden) data->weather = WEATHER_PROHIBITED;
-            // update all
-            update_shm(data);
-            update = 1;
-        }//else update = -1;
-        if(update > -1 && G.fitsheader){
-            FITS_update(line, update);
-        }
-    }
+    if(!sl_get_keyval(line, key, value)) return;
+    if(strcmp(key, "WEATHER") == 0){
+        data->weather = (weather_condition_t) atoi(value);
+        DBG("got weather: %d\n", data->weather);
+    }else if (strcmp(key, "WINDMAX1") == 0){
+        data->windmax = atof(value);
+        DBG("got windmax: %g\n", data->windmax);
+    }else if (strcmp(key, "PRECIP") == 0){
+        data->rain = atoi(value);
+        DBG("got rain: %d\n", data->rain);
+    }else if (strcmp(key, "CLOUDS") == 0){
+        data->clouds = atof(value);
+        DBG("got clouds: %g\n", data->clouds);
+    }else if (strcmp(key, "WIND") == 0){
+        data->wind = atof(value);
+        DBG("got wind: %g\n", data->wind);
+    }else if (strcmp(key, "EXTTEMP") == 0){
+        data->exttemp = atof(value);
+        DBG("got temp: %g\n", data->exttemp);
+    }else if (strcmp(key, "PRESSURE") == 0){
+        data->pressure = atof(value);
+        DBG("got pressure: %g\n", data->pressure);
+    }else if (strcmp(key, "HUMIDITY") == 0){
+        data->humidity = atof(value);
+        DBG("got humidity: %g\n", data->humidity);
+    }else if (strcmp(key, "FORCEOFF") == 0){
+        data->forceoff = atoi(value);
+    }else if (strcmp(key, "TWEATH") == 0){
+        // last line in message -> update
+        data->last_update = atof(value);
+        if(forbidden) data->weather = WEATHER_PROHIBITED;
+        update_shm(data);
+        finishFITS = 1;
+    }else return;
+    FITS_update(line, finishFITS);
+    // don't clear `data`: if some fields would be missed, save last
 }
 
 static int request_weather_data(sl_sock_t *sock){
-    static time_t tcur = 0;
+    static double tcur = 0.;
     char *request = "get\n";
-    time_t tnow = time(NULL);
+    double tnow = sl_dtime();
     if(tnow - tcur >= WEAT_TMOUT){
         tcur = tnow;
     }else return 1; // not now
@@ -278,12 +265,11 @@ static void run_daemon(){
     memcpy(&new_data, shared_data, sizeof(weather_data_t));
     time_t lastert = time(NULL);
     int goterr = 0;
+    new_data.weather = WEATHER_TERRIBLE;
 
     while(running){
         time_t tnow = time(NULL);
         int req = -1;
-        memset(&new_data, 0, sizeof(new_data));
-        new_data.weather = WEATHER_PROHIBITED; // init with worse case
         if(sock) req = request_weather_data(sock);
         if(req == -1){
             int diff = tnow - lastert;
@@ -292,6 +278,7 @@ static void run_daemon(){
                 if(!goterr){ LOGERR("Failed to request weather data, retry"); goterr = 1; }
                 if(sock) sl_sock_delete(&sock);
                 if(!(sock = sl_sock_run_client(stype, G.node, 4096))){
+                    memset(&new_data, 0, sizeof(weather_data_t));
                     new_data.weather = WEATHER_TERRIBLE; // no connection to weather server, don't allow to open
                     update_shm(&new_data);
                     lastert += RECONN_TMOUT;
@@ -307,7 +294,14 @@ static void run_daemon(){
             DBG("Parse '%s'", line);
             parse_line(line, &new_data);
         }
-        usleep(500000);
+        if(forbid){
+            forbid = 0; forbidden = 1;
+            LOGWARN("Got user's signal to FORBID observations");
+        }else if(permit){
+            permit = 0; forbidden = 0;
+            LOGWARN("Got user's signal to PERMIT observations");
+        }
+        usleep(100000);
     }
     sl_sock_delete(&sock); // disconnect and clear memory
     DBG("run_daemon() exited");
@@ -339,7 +333,7 @@ int main(int argc, char *argv[]){
     signal(SIGPIPE, SIG_IGN);
 #ifndef EBUG
     sl_daemonize();
-    while(1){ // guard for dead processes
+    while(running){ // guard for dead processes
         childpid = fork();
         if(childpid){
             LOGDBG("create child with PID %d\n", childpid);
@@ -354,17 +348,23 @@ int main(int argc, char *argv[]){
         }
     }
 #endif
-    // react for USRx only in child
-    signal(SIGUSR1, signals);
-    signal(SIGUSR2, signals);
+    if(0 == childpid){
+        // react for USRx only in child
+        signal(SIGUSR1, signals);
+        signal(SIGUSR2, signals);
 
-    if(init_ipc() != 0){
-        LOGERR("IPC initialization failed");
-        exit(EXIT_FAILURE);
+        if(init_ipc() != 0){
+            LOGERR("IPC initialization failed");
+            exit(EXIT_FAILURE);
+        }
+        run_daemon();
+        LOGERR("Daemon is dead");
+        cleanup_ipc();
+        LOGDBG("IPC cleaned");
+    }else{
+        LOGERR("Main process exits");
+        if(G.pidfile) unlink(G.pidfile);
+        if(G.fitsheader) unlink(G.fitsheader);
     }
-    run_daemon();
-    LOGDBG("Daemon is dead");
-    cleanup_ipc();
-    LOGDBG("IPC cleaned");
     return 0;
 }

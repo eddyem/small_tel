@@ -87,7 +87,10 @@ void common_kill(sensordata_t *s){
         close(s->fdes);
         s->fdes = -1;
         DBG("FD closed");
-        usleep(5000);
+    }
+    // set `s->thread = 0` in your custom plugin's `kill` function if you join thread by yourself
+    if(s->thread){
+        usleep(5000); // give some time for thread to exit
         if(pthread_equal(pthread_self(), s->thread)){
             DBG("Don't cancel myself");
         }else{
@@ -95,6 +98,7 @@ void common_kill(sensordata_t *s){
             if(0 == pthread_cancel(s->thread)){
                 DBG("%s main thread canceled, join", s->name);
                 pthread_join(s->thread, NULL);
+                s->thread = 0;
                 pthread_mutex_unlock(&s->valmutex);
                 DBG("Done");
             }

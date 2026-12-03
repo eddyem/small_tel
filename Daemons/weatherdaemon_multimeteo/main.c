@@ -34,40 +34,22 @@ static glob_pars *GP = NULL;
 // SIGUSR1 - FORBID observations
 // SIGUSR2 - allow
 void signals(int signo){
-    if(signo){
+    if(signo > 0){
         if(signals != signal(signo, SIG_IGN)) exit(signo); // function called "as is", before sig registration
         if(childpid == 0){ // child -> test USR1/USR2
             LOGDBG("Child gotta signal %d", signo);
             if(signo == SIGUSR1){
-                forbid_observations(1);
-                LOGWARN("Got signal `observations forbidden`, set FORBIDDEN");
+                forbidobs = 1;
                 signal(signo, signals);
                 return;
             }else if(signo == SIGUSR2){
-                forbid_observations(0);
-                LOGWARN("Got signal `observations permitted`, clear FORBIDDEN");
+                permitobs = 1;
                 signal(signo, signals);
                 return;
             }
         }
     }
-    if(childpid){ // master
-        LOGERR("Main process exits with status %d", signo);
-        if(GP && GP->pidfile) unlink(GP->pidfile);
-    }else{ // child
-        LOGERR("Killed with status %d", signo);
-        closeplugins();
-        kill_servers();
-    }
-    usleep(1000); // let child close everything before dead
-    exit(signo);
-}
-
-static void getpipe(int _U_ signo){
-    WARNX("Get sigpipe!");
-    LOGWARN("SIGPIPE: something disconnected?");
-    // TODO: check all sensors for disconnected one
-    signal(SIGPIPE, getpipe);
+    exitjob = 1;
 }
 
 int main(int argc, char **argv){
@@ -91,12 +73,12 @@ int main(int argc, char **argv){
     signal(SIGINT, signals);  // ctrl+C - quit
     signal(SIGQUIT, signals); // ctrl+\ - quit
     signal(SIGTSTP, SIG_IGN); // ignore ctrl+Z
-    signal(SIGPIPE, getpipe); // socket disconnected
+    signal(SIGPIPE, SIG_IGN); // socket disconnected
     signal(SIGUSR1, SIG_IGN);
     signal(SIGUSR2, SIG_IGN);
     #ifndef EBUG
     sl_daemonize();
-    while(1){ // guard for dead processes
+    while(0 == exitjob){ // guard for dead processes
         childpid = fork();
         if(childpid){
             LOGDBG("create child with PID %d\n", childpid);
@@ -111,18 +93,21 @@ int main(int argc, char **argv){
         }
     }
     #endif
-    int nopened = openplugins(GP->plugins, GP->nplugins);
-    if(nopened < 1){
-        LOGERR("No plugins found; exit!");
-        ERRX("Can't find any sensor plugin");
+    if(childpid == 0){ // child started
+        int nopened = openplugins(GP->plugins, GP->nplugins);
+        if(nopened < 1){
+            LOGERR("No plugins found; exit!");
+            ERRX("Can't find any sensor plugin");
+        }
+        if(GP->nplugins && GP->nplugins != nopened) LOGWARN("Work without some plugins");
+        // react for USRx only in child
+        signal(SIGUSR1, signals);
+        signal(SIGUSR2, signals);
+        if(!start_servers(GP->port, GP->sockname)) ERRX("Can't run server's threads");
+        LOGERR("Server died");
+    }else{ // main process killed
+        if(GP && GP->pidfile) unlink(GP->pidfile);
+        LOGERR("Main process died");
     }
-    if(GP->nplugins && GP->nplugins != nopened) LOGWARN("Work without some plugins");
-    // react for USRx only in child
-    signal(SIGUSR1, signals);
-    signal(SIGUSR2, signals);
-    if(!start_servers(GP->port, GP->sockname)) ERRX("Can't run server's threads");
-    //while(1) pause();
-    //WARNX("TEST ends");
-    //signals(0);
-    return 0; // never reached
+    return 0;
 }

@@ -61,6 +61,8 @@ static void *mainthread(void *s){
         while(sl_dtime() - t0 < sensor->tpoll) usleep(500);
         t0 = sl_dtime();
     }
+    close_shm_block(&sdat);
+    sensor->fdes = -1;
     return NULL;
 }
 
