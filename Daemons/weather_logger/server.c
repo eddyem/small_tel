@@ -129,17 +129,18 @@ void set_nettimeout(double dt){
 static bool write2fd(senslog_t *sensor, const char *str, size_t len){
     if(!sensor || !str || len < 1) return false;
     const char *ptr = str;
-    size_t written = 0;
     while(len){
         ssize_t l = write(sensor->fd, ptr, len);
-        if(l < 0) break;
+        if(l < 0){
+            WARNX("write()");
+            break;
+        }
         len -= l;
         ptr += l;
-        written += l;
     }
-    if(written != len){
+    if(len != 0){
         LOGERR("Can't write '%s' to file %s: %s", str, sensor->path, strerror(errno));
-        WARNX("Can't write data to file");
+        WARNX("Can't write data to file; rest: %zd symbols", len);
         close(sensor->fd);
         sensor->fd = -1;
         return false;
@@ -294,7 +295,7 @@ static bool create_db_file(senslog_t *sensor){
     int num = sensor->idx; // try to start from sensor's index
     for(; num <= 99; ++num){
         snprintf(sensor->path, PATH_MAX, dbfilename_mask, DBpath, num);
-        DBG("Try to create %s", path);
+        DBG("Try to create %s", sensor->path);
         if(access(sensor->path, F_OK) != 0) break;   // no such file
     }
     if(num > 99){
@@ -310,8 +311,9 @@ static bool create_db_file(senslog_t *sensor){
         WARNX("Can't open %s", sensor->path);
         return false;
     }
-    DBG("OK, %s opened, try to write header", path);
+    DBG("OK, %s opened, try to write header", sensor->path);
     sensor->fd = newfd;
+    LOGMSG("File descriptor of '%s' is %d", sensor->path, newfd);
     char path[2*PATH_MAX];
     ssize_t len = snprintf(path, 2*PATH_MAX, "# %s\n", sensor->sensname);
     if(!write2fd(sensor, path, len)) return false;
@@ -422,7 +424,8 @@ static bool analyse_list(sl_sock_t *sock){
         if(Nsensors <= idx){
             int oldN = Nsensors;
             senslog_t *old_sensors = sensors;
-            sensors = realloc(sensors, Nsensors * sizeof(senslog_t));
+            DBG("realloc from %d to %d", Nsensors, idx);
+            sensors = realloc(sensors, (idx + 1) * sizeof(senslog_t));
             if(!sensors){
                 sensors = old_sensors; // restore old pointer instead of NULL
                 LOGERR("analyse_list(): error in realloc()");
@@ -431,6 +434,7 @@ static bool analyse_list(sl_sock_t *sock){
             }
             Nsensors = idx + 1;
             bzero(&sensors[oldN], sizeof(senslog_t)*(Nsensors - oldN));
+            DBG("OK");
         }
         senslog_t *sensor = &sensors[idx];
         if(!sensor) return true;
