@@ -1,0 +1,17 @@
+#!/bin/bash
+
+if [[ $# == 1 ]]; then
+case $1 in
+	"on")
+	relay_manage -s1
+	exit 0
+	;;
+	"off")
+	relay_manage -r1
+	exit 0
+	;;
+esac
+fi
+
+echo "Usage: $0 on/off" >&2
+exit 1

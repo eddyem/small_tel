@@ -94,7 +94,10 @@ static int parseans(sensordata_t *sensor, char *str){
                     ++ncollected;
                 }else{
                     lastweather[el->index] = strtod(token, &endptr);
-                    if(endptr != token) ++ncollected; // good double
+                    if(endptr != token){
+                        ++ncollected; // good double
+                        if(NPRESSURE == el->index) lastweather[el->index] *= 0.7500616; // hPa to mmHg
+                    }
                 }
                 break;
             }

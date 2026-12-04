@@ -1,0 +1,3 @@
+#!/bin/bash
+
+ccd_capture -VVV --plugin libdevfli.so -r /tmp/10micron.fitsheader -r /tmp/telescope.fitsheader -r /tmp/dome.fitsheader "$@"

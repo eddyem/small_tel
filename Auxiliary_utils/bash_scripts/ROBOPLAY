@@ -1,0 +1,32 @@
+#!/bin/bash
+
+# default is main gates
+
+URL="rtsp://viewer:view25@192.168.70.25:554/axis-media/media.amp"
+
+if [[ $# == 1 ]]; then
+    case $1 in
+        "tel1")
+            URL="rtsp://192.168.70.23:554/user=viewer&password=view23&channel=1&stream=1.sdp"
+        ;;
+        "tel2")
+            URL="rtsp://admin:@192.168.70.12"
+        ;;
+        "tel3")
+            URL="rtsp://admin:!QAZxsw2@192.168.70.200"
+        ;;
+        "tel4")
+            URL="rtsp://admin:@192.168.70.13"
+        ;;
+        "tel5")
+            URL="rtsp://admin:@192.168.70.14"
+        ;;
+    *)
+        echo "Usage: $0 or $0 tel1..tel5"
+        exit 1
+        ;;
+    esac
+fi
+
+mpv --profile=fast  --cache=no --no-demuxer-thread --hwdec=auto  $URL
+#-rtsp-transport=udp
