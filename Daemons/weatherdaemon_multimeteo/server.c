@@ -421,6 +421,7 @@ static int connected(sl_sock_t *c){
     // check for flood
     int rejected;
     if(check_spammer(c->IP, &rejected)){
+        c->data = (void*)((intptr_t)1);
         if(!rejected){ // don't flood into logs
             LOGWARN("Reject spammer IP=%s (fd=%d): > %d connections/min", c->IP, c->fd, MAX_CONN_FREQ);
         }
@@ -429,11 +430,16 @@ static int connected(sl_sock_t *c){
     LOGMSG("New client fd=%d, IP=%s connected", c->fd, c->IP);
     return TRUE;
 }
+
 // disconnected handler
 static void disconnected(sl_sock_t *c){
     if(c->type == SOCKT_UNIX) LOGMSG("Disconnected local client fd=%d", c->fd);
-    else LOGMSG("Disconnected client fd=%d, IP=%s", c->fd, c->IP);
+    else{
+        if(!c->data) LOGMSG("Disconnected client fd=%d, IP=%s", c->fd, c->IP);
+        else c->data = NULL;
+    }
 }
+
 static sl_sock_hresult_e defhandler(struct sl_sock *s, const char *str){
     if(!s || !str) return RESULT_FAIL;
     sl_sock_sendstrmessage(s, "You entered wrong command:\n```\n");
