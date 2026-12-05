@@ -248,49 +248,6 @@ static void wind_dir_add(wind_dir_t *wd, double curspeed, double curdir, time_t 
     if(*dir2 < 0.) *dir2 += 360.;
 }
 
-
-#if 0
-typedef struct{
-    double array[WIND_DIR_HISTORY];
-    double sum;
-} sumval_t;
-
-typedef struct{
-    int write_idx;
-    sumval_t C;        // (speed * cos(dir))
-    sumval_t C2;       // (speed^2 * cos(dir))
-    sumval_t S;        // (speed * sin(dir))
-    sumval_t S2;       // (speed^2 * sin(dir))
-} meanwinddir_t;
-
-static meanwinddir_t winddirs = {0};
-
-static double update_sum(sumval_t *sv, double newval, int oldidx){
-    double old = sv->array[oldidx];
-    sv->array[oldidx] = newval;
-    return (sv->sum += newval - old);
-}
-
-// add current value into floating array and recalculate mean speeds
-// data mutex should be locked outside this function
-static void wind_dir_add(double curspeed, double curdir, double *dir, double *dir2){
-    double C, S;
-    sincos(curdir * M_PI / 180., &S, &C);
-    double vS = curspeed * S, vC = curspeed * C, v2S = curspeed * vS, v2C = curspeed * vC;
-    int idx = winddirs.write_idx;
-    winddirs.write_idx = (idx + 1) % WIND_DIR_HISTORY;
-    // calculate sums
-    vS  = update_sum(&winddirs.S, vS, idx);
-    vC  = update_sum(&winddirs.C, vC, idx);
-    v2S = update_sum(&winddirs.S2, v2S, idx);
-    v2C = update_sum(&winddirs.C2, v2C, idx);
-    *dir = atan2(vS, vC) * 180. / M_PI;
-    *dir2 = atan2(v2S, v2C) * 180. / M_PI;
-    if(*dir < 0.) *dir += 360.;
-    if(*dir2 < 0.) *dir2 += 360.;
-}
-#endif
-
 typedef struct{
     double speed;
     time_t timestamp;
@@ -348,57 +305,6 @@ static double get_max_forT(sliding_max_t *sm, time_t tcutoff) {
     return sm->deq[idx].speed;
 }
 
-#if 0
-typedef struct{
-    double speeds[MAX_HISTORY];
-    time_t timestamps[MAX_HISTORY];
-    int write_idx;          // index in `speeds` and `timestamps` for new value
-
-    int deq[MAX_HISTORY];   // array of indexes in queue
-    int deq_head, deq_tail; // queue's head and tail
-} sliding_max_t;
-
-static sliding_max_t windspeeds = {0};
-
-static void add_windspeed(sliding_max_t *sm, double speed, time_t now) {
-    // Write new data portion into queue
-    int idx = sm->write_idx;
-    sm->speeds[idx] = speed;
-    sm->timestamps[idx] = now;
-    sm->write_idx = (idx + 1) % MAX_HISTORY;
-
-    // Remove values older than `TOO_OLD_DATA`
-    time_t cutoff = now - TOO_OLD_DATA;
-    while(sm->deq_head != sm->deq_tail && sm->timestamps[sm->deq[sm->deq_head]] < cutoff){
-        sm->deq_head = (sm->deq_head + 1) % MAX_HISTORY;
-    }
-
-    // Remove small values less than current
-    while(sm->deq_head != sm->deq_tail && sm->speeds[sm->deq[(sm->deq_tail - 1 + MAX_HISTORY) % MAX_HISTORY]] <= speed){
-        sm->deq_tail = (sm->deq_tail - 1 + MAX_HISTORY) % MAX_HISTORY;
-    }
-
-    // Add new index into queue
-    sm->deq[sm->deq_tail] = idx;
-    sm->deq_tail = (sm->deq_tail + 1) % MAX_HISTORY;
-}
-
-static double get_current_max(sliding_max_t *sm){
-    if(sm->deq_head == sm->deq_tail) return 0.0; // No data
-    return sm->speeds[sm->deq[sm->deq_head]];
-}
-
-static double get_max_forT(sliding_max_t *sm, time_t tcutoff){
-    if(sm->deq_head == sm->deq_tail) return 0.0; // No data
-    int idx = sm->deq_head;
-    while(idx != sm->deq_tail && sm->timestamps[sm->deq[idx]] < tcutoff){
-        idx = (idx + 1) % MAX_HISTORY;
-    }
-    if(idx == sm->deq_tail) return 0.0; // No fresh data
-    return sm->speeds[sm->deq[idx]];
-}
-#endif
-
 int collected_amount(){
     return NAMOUNT_OF_DATA + Nadditional;
 }
@@ -422,7 +328,7 @@ int get_collected(val_t *val, int N){
 }
 
 /**
- * @brief fix_new_data - take only data with `sense value` less than collected have and more recent
+ * @brief fix_new_data - take only data with `sense value` not more than collected have and more recent
  * @param collected - pointer to collected data
  * @param fresh - pointer to fresh data
  * @param force - ==1 to force changing even if this data is older
@@ -433,13 +339,16 @@ static void fix_new_data(val_t *collected, const val_t *fresh, int force){
         if(!force) return;
         if(collected->time - fresh->time > 60) return;
     }
-    // lower `collected` level if data is too old
-    if(fresh->time - collected->time > WeatherConf.ahtung_delay){
+
+    time_t stale_tmout = 3 * get_pollT();
+    if(stale_tmout < 60) stale_tmout = 60;
+    // lower `collected` level if data is too old - to take it from another (working) sensor even with higher level
+    if(fresh->time - collected->time > stale_tmout){
         LOGDBG("collected val is too old -> mark as unnecessary");
         collected->sense = VAL_UNNECESSARY;
     }
     if(collected->sense < fresh->sense) return;
-    if(collected->sense != fresh->sense) collected->sense = fresh->sense; // take new level
+    if(collected->sense != fresh->sense) collected->sense = fresh->sense; // take new (lower) level
     collected->time = fresh->time;
 
     // check windmax/winddir
@@ -675,8 +584,11 @@ void refresh_sensval(sensordata_t *s){
             continue;
         }
         if(idx < 0 || idx >= NAMOUNT_OF_DATA) continue; // wrong index?
+
+        time_t stale_tmout = _3tpoll > 60 ? _3tpoll : 60; // not less than one minute
+        // if main sensor is stale, check secondary
         if(value.sense > collected_data[idx].sense &&
-            curtime - collected_data[idx].time < WeatherConf.ahtung_delay) continue; // bad level
+            curtime - collected_data[idx].time < stale_tmout) continue; // bad level
         //DBG("IDX=%d", idx);
         pthread_mutex_lock(&datamutex);
         int force = 0;
@@ -713,11 +625,11 @@ void refresh_sensval(sensordata_t *s){
                 DBG("newlevel: %d, current: %d  DECREASED", curlevel, collected_data[NCOMMWEATH].value.u);
                 if(curlevel < WEATHER_TERRIBLE){ // clear forced shutdown flag
                     if(collected_data[NFORCEDSHTDN].value.u){
-                        LOGMSG("Clear forced shutdown flag by '%s' and set weather level to %d", s->name, WEATHER_TERRIBLE);
+                        LOGMSG("Clear forced shutdown flag by '%s'", s->name);
                         DBG("Clear FORCED SHUTDOWN flag");
                         collected_data[NCOMMWEATH].value.u = WEATHER_TERRIBLE;
                         collected_data[NFORCEDSHTDN].value.u = 0;
-                    }else collected_data[NCOMMWEATH].value.u = curlevel;
+                    }else --collected_data[NCOMMWEATH].value.u;
                 }else --collected_data[NCOMMWEATH].value.u;
                 collected_data[NLASTAHTUNG].value.u = curtime;
                 LOGMSG("Station '%s', decrease weather level to %d", s->name, collected_data[NCOMMWEATH].value.u);

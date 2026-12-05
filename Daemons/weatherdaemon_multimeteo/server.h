@@ -20,6 +20,10 @@
 
 // maximal amount of simultaneous clients connected
 #define MAX_CLIENTS     (30)
+// timeout (s) of inactive client (TODO!)
+//#define CLIENT_TIMEOUT  (30)
+// maximal connections frequency from one IP address per minute (not much than twice)
+#define MAX_CONN_FREQ   (2)
 
 #include <signal.h>
 

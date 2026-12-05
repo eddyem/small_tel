@@ -30,6 +30,78 @@
 static sl_sock_t *netsocket = NULL, *localsocket;
 volatile sig_atomic_t exitjob = 0, forbidobs = 0, permitobs = 0;
 
+// connection record (for spamers detection); one record for each IP connected
+typedef struct{
+    char ip[INET_ADDRSTRLEN];
+    time_t times[MAX_CONN_FREQ];
+    int count;
+    int rejected; // ==1 if this IP was rejected
+} conn_rec_t;
+
+// connection history: MAX_CLIENTS + 1 for reserve
+#define CONN_HIST_LEN  ((MAX_CLIENTS) + 1)
+static conn_rec_t conn_history[CONN_HIST_LEN] = {0};
+
+static int check_spammer(const char *ip, int *rejected){
+    if(!ip || !*ip) return FALSE;
+    time_t now = time(NULL);
+    conn_rec_t *slot = NULL; // slot for current IP
+    conn_rec_t *oldest = &conn_history[0]; // oldest slot
+    // oldest time
+    time_t oldest_last_seen = (oldest->count > 0) ? oldest->times[oldest->count - 1] : 0;
+
+    // 1. Search existing slot for current IP, also searching free and oldest slots
+    for(int i = 0; i < CONN_HIST_LEN; ++i){
+        if(conn_history[i].count > 0 && strcmp(conn_history[i].ip, ip) == 0){ // we found this IP
+            slot = &conn_history[i];
+            break;
+        }
+        // no connections or too old?
+        time_t last_seen = (conn_history[i].count > 0) ? conn_history[i].times[conn_history[i].count - 1] : 0;
+        if(now - last_seen >= 60){ // we can use this slot as it is too old or free
+            conn_history[i].count = 0;
+            if(!slot) slot = &conn_history[i];
+        }else if(last_seen < oldest_last_seen){
+            oldest_last_seen = last_seen;
+            oldest = &conn_history[i];
+        }
+    }
+
+    // 2. If we didn't find neither slot for this IP, nor free slot, use oldest
+    if(!slot){
+        slot = oldest;
+        slot->count = 0;
+    }
+
+    if(slot->count == 0){ // init free slot
+        snprintf(slot->ip, sizeof(slot->ip)-1, "%s", ip);
+    }else{
+        // 3. Leave only tries for last 60 seconds
+        int valid = 0;
+        for(int i = 0; i < slot->count; ++i){
+            if(now - slot->times[i] < 60){
+                slot->times[valid++] = slot->times[i];
+            }
+        }
+        slot->count = valid;
+    }
+
+    // return old value of `rejected`
+    if(rejected) *rejected = slot->rejected;
+    // 4. Move history and fix last try for spammer
+    if(slot->count >= MAX_CONN_FREQ){
+        for(int i = 1; i < MAX_CONN_FREQ; ++i){
+            slot->times[i - 1] = slot->times[i];
+        }
+        slot->times[MAX_CONN_FREQ - 1] = now;
+        slot->rejected = TRUE;
+        return TRUE; // spammer detected
+    }
+
+    slot->rejected = FALSE;
+    slot->times[slot->count++] = now;
+    return FALSE; // all OK now
+}
 
 // show user current time
 static sl_sock_hresult_e timehandler(sl_sock_t *client, _U_ sl_sock_hitem_t *item, _U_ const char *req){
@@ -123,6 +195,7 @@ static void showdata(sl_sock_t *client, int N){
 // get meteo data
 static sl_sock_hresult_e gethandler(sl_sock_t *client, _U_ sl_sock_hitem_t *item, const char *req){
     if(!client) return RESULT_FAIL;
+
     int N = get_nplugins();
     if(N < 1) return RESULT_FAIL;
     if(!req) showdata(client, -1);
@@ -137,6 +210,7 @@ static sl_sock_hresult_e gethandler(sl_sock_t *client, _U_ sl_sock_hitem_t *item
 // get parameters' level
 static sl_sock_hresult_e getlvlhandler(sl_sock_t *client, _U_ sl_sock_hitem_t *item, const char *req){
     if(!client)return RESULT_FAIL;
+
     int N = get_nplugins();
     if(N < 1) return RESULT_FAIL;
     val_t v;
@@ -171,6 +245,7 @@ static sl_sock_hresult_e getlvlhandler(sl_sock_t *client, _U_ sl_sock_hitem_t *i
 // Nx - "station" number, par - parameter name (like "HUMIDITY"), level - new level (0..3)
 static sl_sock_hresult_e setlvlhandler(sl_sock_t *client, _U_ sl_sock_hitem_t *item, const char *req){
     if(!client) return RESULT_FAIL;
+
     int N = get_nplugins();
     if(N < 1) return RESULT_FAIL;
     if(!req) return RESULT_BADVAL;
@@ -256,6 +331,7 @@ static sl_sock_hresult_e setlvlhandler(sl_sock_t *client, _U_ sl_sock_hitem_t *i
 static sl_sock_hresult_e forbidhandler(sl_sock_t *client, sl_sock_hitem_t *item, const char *req){
     char buf[256];
     if(!client) return RESULT_FAIL;
+
     if(req){ // setter
         int l;
         if(!sl_str2i(&l, req)) return RESULT_BADVAL;
@@ -271,6 +347,7 @@ static sl_sock_hresult_e forbidhandler(sl_sock_t *client, sl_sock_hitem_t *item,
 static sl_sock_hresult_e forceoffhandler(sl_sock_t *client, sl_sock_hitem_t *item, const char *req){
     char buf[256];
     if(!client) return RESULT_FAIL;
+
     int flag = -1;
     if(req){ // setter
         if(!sl_str2i(&flag, req) || flag < 0 || flag > 1) return RESULT_BADVAL;
@@ -283,6 +360,7 @@ static sl_sock_hresult_e forceoffhandler(sl_sock_t *client, sl_sock_hitem_t *ite
 static sl_sock_hresult_e wlevhandler(sl_sock_t *client, sl_sock_hitem_t *item, const char *req){
     char buf[256];
     if(!client) return RESULT_FAIL;
+
     int newlevel = -1;
     if(req){ // setter
         if(!sl_str2i(&newlevel, req) || newlevel < 0 || newlevel > WEATHER_PROHIBITED) return RESULT_BADVAL;
@@ -336,8 +414,19 @@ static void toomuch(int fd){
 }
 // new connections handler (return FALSE to reject client)
 static int connected(sl_sock_t *c){
-    if(c->type == SOCKT_UNIX) LOGMSG("New local client fd=%d connected", c->fd);
-    else LOGMSG("New client fd=%d, IP=%s connected", c->fd, c->IP);
+    if(c->type == SOCKT_UNIX){
+        LOGMSG("New local client fd=%d connected", c->fd);
+        return TRUE;
+    }
+    // check for flood
+    int rejected;
+    if(check_spammer(c->IP, &rejected)){
+        if(!rejected){ // don't flood into logs
+            LOGWARN("Reject spammer IP=%s (fd=%d): > %d connections/min", c->IP, c->fd, MAX_CONN_FREQ);
+        }
+        return FALSE;
+    }
+    LOGMSG("New client fd=%d, IP=%s connected", c->fd, c->IP);
     return TRUE;
 }
 // disconnected handler
@@ -403,6 +492,8 @@ int start_servers(const char *netnode, const char *sockpath){
     sl_sock_dischandler(localsocket, disconnected);
     sl_sock_defmsghandler(netsocket, defhandler);
     sl_sock_defmsghandler(localsocket, defhandler);
+    // TODO: change usefull_macros library for closing stalling clients!!!
+    // sl_sock_clienttimeout(netsocket, CLIENT_TIMEOUT);
     // now run checking cycle
     int Nplugins = get_nplugins();
     time_t tstart = time(NULL), tcur;
@@ -422,6 +513,8 @@ int start_servers(const char *netnode, const char *sockpath){
                 }
             }
         }
+        // "sleep" for `reinit_delay` seconds, checking flags & clients
+        //time_t last_client_checkt = 0;
         while((tcur = time(NULL)) - tstart < WeatherConf.reinit_delay){
             if(forbidobs){
                 forbid_observations(1);
