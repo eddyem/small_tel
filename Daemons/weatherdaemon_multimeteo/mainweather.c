@@ -518,6 +518,17 @@ void refresh_sensval(sensordata_t *s){
     for(int i = 0; i < s->Nvalues; ++i){
         //DBG("\nTry to get %dth value", i);
         if(!s->get_value(s, &value, i) || value.sense > VAL_UNNECESSARY) continue;
+
+        time_t stale_tmout = _3tpoll > 60 ? _3tpoll : 60; // not less than one minute
+        if(curtime - value.time > stale_tmout) continue; // bad sensor's data time
+
+        if(value.meaning == IS_OTHER){ // check for new or existant field in `additional_data`
+            pthread_mutex_lock(&datamutex);
+            update_additional(&value);
+            pthread_mutex_unlock(&datamutex);
+            continue;
+        }
+
         //DBG("got value");
         int idx = -1;
         const weather_cond_t *curcond = NULL;
@@ -577,18 +588,13 @@ void refresh_sensval(sensordata_t *s){
                 break;
             default : break;
         }
-        if(value.meaning == IS_OTHER){ // check for new or existant field in `additional_data`
-            pthread_mutex_lock(&datamutex);
-            update_additional(&value);
-            pthread_mutex_unlock(&datamutex);
-            continue;
-        }
+
         if(idx < 0 || idx >= NAMOUNT_OF_DATA) continue; // wrong index?
 
-        time_t stale_tmout = _3tpoll > 60 ? _3tpoll : 60; // not less than one minute
         // if main sensor is stale, check secondary
         if(value.sense > collected_data[idx].sense &&
             curtime - collected_data[idx].time < stale_tmout) continue; // bad level
+
         //DBG("IDX=%d", idx);
         pthread_mutex_lock(&datamutex);
         int force = 0;

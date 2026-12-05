@@ -114,6 +114,12 @@ static void *mainthread(void *s){
     char buf[BUFSIZ];
     time_t tpoll = 0;
     sensordata_t *sensor = (sensordata_t *)s;
+    if(!sensor || sensor->fdes < 0) goto thr_exit;
+    // clear bad data
+    while(sl_canread(sensor->fdes)){
+        if(read(sensor->fdes, buf, BUFSIZ) <= 0) goto thr_exit;
+    }
+
     while(sensor->fdes > -1 && sensor->privdata){
         time_t tnow = time(NULL);
         if(tnow - tpoll >= sensor->tpoll){
@@ -160,11 +166,14 @@ static void *mainthread(void *s){
             if(sensor->freshdatahandler) sensor->freshdatahandler(sensor);
         }
     }
-    if(sensor->fdes > -1){
-        close(sensor->fdes);
-        sensor->fdes = -1;
+thr_exit:
+    if(sensor){
+        if(sensor->fdes > -1){
+            close(sensor->fdes);
+            sensor->fdes = -1;
+        }
+        sensor->thread = 0;
     }
-    sensor->thread = 0;
     return NULL;
 }
 
